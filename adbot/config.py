@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 from filelock import FileLock
 from telethon.tl import types as tl
@@ -99,6 +100,7 @@ class Campaign:
     interval: str
     enabled: bool = True
     entities: list[dict] | None = None
+    delivery_id: str | None = None
 
     def __post_init__(self) -> None:
         validate_campaign_name(self.name)
@@ -111,6 +113,10 @@ class Campaign:
         parse_interval(self.interval)
         if not isinstance(self.enabled, bool):
             raise ValueError("campaign enabled must be true or false")
+        if self.delivery_id is not None and not (
+            isinstance(self.delivery_id, str) and re.fullmatch(r"[0-9a-f]{32}", self.delivery_id)
+        ):
+            raise ValueError("invalid campaign delivery ID")
         if self.entities is not None:
             valid = isinstance(self.entities, list) and all(
                 isinstance(item, dict)
@@ -123,6 +129,15 @@ class Campaign:
             )
             if not valid:
                 raise ValueError("campaign entities must be serialized Telegram message entities")
+
+    @classmethod
+    def new(cls, name: str, message: str, groups: list[str], interval: str,
+            enabled: bool = True, entities: list[dict] | None = None) -> "Campaign":
+        return cls(name, message, groups, interval, enabled, entities, delivery_id=uuid4().hex)
+
+    @property
+    def delivery_key(self) -> str:
+        return self.name if self.delivery_id is None else f"{self.name}:{self.delivery_id}"
 
     def message_length_error(self) -> str | None:
         if len(self.message) > MAX_MESSAGE_LENGTH:

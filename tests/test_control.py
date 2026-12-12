@@ -222,6 +222,22 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("من 2 دقيقة", (await self.text("/status")).args[0])
         self.assertIn("سجل الإرسال", (await self.text("/history weekend")).args[0])
 
+    async def test_recreated_campaign_does_not_inherit_delivery_history_or_totals(self):
+        await self.create()
+        await self.text("/enable weekend")
+        await self.text("/sendnow weekend")
+        old_key = load_campaigns(self.path)["weekend"].delivery_key
+        await self.text("/delete weekend")
+        await self.text("/confirm")
+        await self.create()
+        self.assertNotEqual(old_key, load_campaigns(self.path)["weekend"].delivery_key)
+        self.assertIn("No recorded sends or errors yet.", (await self.text("/history weekend")).args[0])
+        self.assertIn("Last sent: No confirmed send | Sent: 0 | Failed: 0", (await self.text("/status")).args[0])
+        await self.text("/enable weekend")
+        await self.text("/sendnow weekend")
+        self.assertIn("Sent: 1 | Failed: 0", (await self.text("/next weekend")).args[0])
+        self.assertEqual((await self.text("/history weekend")).args[0].count("Group ID -20"), 1)
+
     async def test_formatting_entities_survive_capture_storage_and_preview(self):
         entities = [types.MessageEntityBold(offset=0, length=4),
                     types.MessageEntityCustomEmoji(offset=10, length=2, document_id=5901234567890)]

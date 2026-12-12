@@ -67,6 +67,17 @@ class QrLoginTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_cli_recreated_campaign_gets_new_delivery_identity(self):
+        with tempfile.TemporaryDirectory() as directory, patch("adbot.__main__.os.umask"), redirect_stdout(io.StringIO()):
+            args = ["--data-dir", directory]
+            create = [*args, "add", "sale", "--message", "Sale", "--group", "@group", "--interval", "2h"]
+            path = Path(directory) / "campaigns.json"
+            self.assertEqual(main(create), 0)
+            first_key = load_campaigns(path)["sale"].delivery_key
+            self.assertEqual(main([*args, "remove", "sale"]), 0)
+            self.assertEqual(main(create), 0)
+            self.assertNotEqual(load_campaigns(path)["sale"].delivery_key, first_key)
+
     def test_installer_can_supply_a_phone_without_another_prompt(self):
         with patch.dict("os.environ", {"TELEGRAM_PHONE": "+15551234567"}), patch("builtins.input") as prompt:
             self.assertEqual(prompt_phone(), "15551234567")

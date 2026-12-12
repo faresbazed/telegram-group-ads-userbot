@@ -61,7 +61,7 @@ def manage(args: argparse.Namespace) -> None:
         if args.command == "add":
             if args.name in campaigns:
                 raise ValueError(f"campaign already exists: {args.name}")
-            campaign = Campaign(args.name, args.message, args.group, args.interval, not args.disabled)
+            campaign = Campaign.new(args.name, args.message, args.group, args.interval, not args.disabled)
             if reason := campaign.message_length_error():
                 raise ValueError(reason)
             campaigns[args.name] = campaign

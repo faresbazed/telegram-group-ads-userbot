@@ -213,7 +213,7 @@ class Scheduler:
                         parse_mode=None,
                     )
                 except (errors.RPCError, OSError) as exc:
-                    self.state.record_result(campaign.name, key, self.clock(), exc)
+                    self.state.record_result(campaign.delivery_key, key, self.clock(), exc)
                     if isinstance(exc, (*FLOOD_WAITS, errors.SlowModeWaitError)):
                         if previous is None:
                             del attempts[key]
@@ -240,7 +240,7 @@ class Scheduler:
                         log.warning("Could not send %s to group %s (%s)", campaign.name, key, type(exc).__name__)
                     complete = False
                 else:
-                    self.state.record_result(campaign.name, key, self.clock())
+                    self.state.record_result(campaign.delivery_key, key, self.clock())
                     log.info("Sent %s to group %s", campaign.name, key)
                 self.state.save()
                 await self.pause(BETWEEN_GROUPS)

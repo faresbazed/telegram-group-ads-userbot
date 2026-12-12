@@ -438,7 +438,7 @@ class ControlBot:
 
     async def create(self, owner: int, flow: Flow, groups: list[str]) -> View:
         groups = await self.merge_targets([], groups)
-        campaign = Campaign(flow.name, flow.text, groups, flow.interval, enabled=False, entities=flow.entities)
+        campaign = Campaign.new(flow.name, flow.text, groups, flow.interval, enabled=False, entities=flow.entities)
         with edit_campaigns(self.path, timeout=0) as campaigns:
             if campaign.name in campaigns:
                 raise ValueError(f"Campaign already exists: {campaign.name}")
@@ -630,7 +630,7 @@ class ControlBot:
         campaigns = list(load_campaigns(self.path).values())
         for campaign in campaigns[:12]:
             name = campaign.name
-            groups = state.deliveries.get(name, {}).values()
+            groups = state.deliveries.get(campaign.delivery_key, {}).values()
             last = max((entry["last_sent"] for entry in groups if entry["last_sent"] is not None), default=None)
             lines.append(f"• {name}: {t('Enabled' if campaign.enabled else 'Disabled')}, "
                          f"{t('Last sent')}: {self.when(last, now)}"
@@ -687,7 +687,7 @@ class ControlBot:
         key = record_key(campaign.name)
         t = self.t
         lines = [f"{t('Send history')}: {campaign.name}"]
-        events = self.scheduler.state.history.get(campaign.name, [])
+        events = self.scheduler.state.history.get(campaign.delivery_key, [])
         if not events:
             lines.append(t("No recorded sends or errors yet."))
         for event in reversed(events):
@@ -707,7 +707,7 @@ class ControlBot:
                 return View(self.account_status().text, back)
             lines = [f"{t('Delivery & schedule')}: {campaign.name}"]
             start = min(max(start, 0), (len(campaign.groups) - 1) // PAGE_SIZE * PAGE_SIZE)
-            delivery = state.deliveries.get(campaign.name, {})
+            delivery = state.deliveries.get(campaign.delivery_key, {})
             reason = campaign.message_length_error()
             if reason:
                 lines.append(t(reason))
