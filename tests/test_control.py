@@ -302,6 +302,26 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Selected: 0 / 2", picker.args[0])
         self.assertEqual(labels(picker)[:2], ["Approved ads (-20)", "Another group (-21)"])
 
+    async def test_saving_aliased_recipients_prefers_a_private_link_to_an_invite(self):
+        await self.create()
+        channel_id = utils.get_peer_id(types.PeerChannel(1234))
+        group = Group(channel_id, "Private ads", (), "private_peer")
+        invite = "https://t.me/+PrivateInvite"
+        private_link = "https://t.me/c/1234/42"
+        targets = {invite: group, private_link: group}
+        self.scheduler.directory.joined.return_value = {channel_id: group}
+        self.scheduler.directory.resolve.side_effect = targets.get
+        self.bot.update("weekend", groups=[invite, private_link], enabled=True)
+
+        picker = await self.click(f"schedule_groups:{record_key('weekend')}")
+        self.assertIn("Selected: 1 / 1", picker.args[0])
+        await self.click(menu_button(picker, "Save selection"))
+        del targets[invite]
+        await self.text("/sendnow weekend")
+
+        self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, [private_link])
+        self.send.assert_awaited_once_with("private_peer", "Sale today", formatting_entities=None, parse_mode=None)
+
     async def test_delivery_shows_confirmed_send_separately_from_failures(self):
         await self.create()
         await self.text("/enable weekend")

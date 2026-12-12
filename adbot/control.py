@@ -478,7 +478,9 @@ class ControlBot:
             else:
                 group_id = None
             key = ("chat", group_id) if group_id is not None else ref
-            if key not in options or target == group_id:
+            current = options.get(key)
+            if (current is None or target == group_id
+                    or (kind == "channel_id" and current != group_id and refs[current][0] != "channel_id")):
                 options[key] = target
             if target in recipients:
                 checked.add(key)
