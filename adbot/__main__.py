@@ -55,7 +55,7 @@ def manage(args: argparse.Namespace) -> None:
             print("No campaigns configured.")
         for campaign in campaigns.values():
             status = "enabled" if campaign.enabled else "disabled"
-            print(f"{campaign.name}: {status}, every {campaign.interval}, {len(campaign.groups)} group(s)")
+            print(f"{campaign.name}: {status}, every {campaign.interval}, {len(campaign.recipients)} group(s)")
         return
     with edit_campaigns(path) as campaigns:
         if args.command == "add":
