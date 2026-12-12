@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from telethon import types, utils
+from telethon import errors, types, utils
 
 from adbot.__main__ import run_scheduler
 from adbot.config import edit_campaigns, load_campaigns
@@ -164,6 +164,64 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.state.restricted = True
         self.assertIn("restricted", (await self.text("/status")).args[0])
 
+    async def test_send_group_only_posts_to_selected_group_and_keeps_schedule_targets(self):
+        await self.create()
+        await self.text("/addgroup weekend")
+        await self.text("-21")
+        self.assertIn("Enable the campaign", (await self.text("/sendgroup weekend")).args[0])
+        await self.text("/enable weekend")
+        picker = await self.text("/sendgroup weekend")
+        picked = button_data(picker.kwargs["buttons"][1][0]).decode()
+        self.assertIn("Another group", picker.kwargs["buttons"][1][0].text)
+        self.send.assert_not_awaited()
+        self.assertIn("expired", (await self.click(picked, sender=200)).args[0])
+        self.assertIn("Sent to the selected group", (await self.click(picked)).args[0])
+        self.assertIn("expired", (await self.click(picked)).args[0])
+        self.send.assert_awaited_once_with("another_peer", "Sale today", formatting_entities=None, parse_mode=None)
+        self.assertEqual(load_campaigns(self.path)["weekend"].groups, ["-20", "-21"])
+        self.assertEqual(self.state.attempts["weekend"], {"-21": 1000})
+
+    async def test_send_group_does_not_send_after_campaign_changes_or_while_paused(self):
+        await self.create()
+        await self.text("/enable weekend")
+        key = record_key("weekend")
+        picker = await self.click(f"send_group:{key}")
+        picked = button_data(picker.kwargs["buttons"][0][0]).decode()
+        self.bot.update("weekend", message="Changed.")
+        self.assertIn("Campaign changed", (await self.click(picked)).args[0])
+        picker = await self.click(f"send_group:{key}")
+        picked = button_data(picker.kwargs["buttons"][0][0]).decode()
+        await self.text("/pause")
+        self.assertIn("Sending is paused", (await self.click(picked)).args[0])
+        self.send.assert_not_awaited()
+
+    async def test_delivery_shows_confirmed_send_separately_from_failures(self):
+        await self.create()
+        await self.text("/enable weekend")
+        await self.text("/sendnow weekend")
+        self.send.side_effect = errors.ChatWriteForbiddenError(request=None)
+        self.scheduler.clock = lambda: 1120
+        with self.assertLogs(level="WARNING"):
+            for _ in range(3):
+                await self.text("/sendnow weekend")
+        overview = (await self.text("/status")).args[0]
+        self.assertIn("Last sent: 2 minutes ago (1970-01-01 00:16 UTC) | Sent: 1 | Failed: 3", overview)
+        delivery = (await self.text("/next weekend")).args[0]
+        self.assertIn("Approved ads (-20)", delivery)
+        self.assertIn("Next send: 1970-01-01 02:18 UTC", delivery)
+        self.assertIn("Latest result: Failed", delivery)
+        self.assertIn("Last error: ChatWriteForbiddenError", delivery)
+        self.assertIn("Repeated failures", delivery)
+        self.state.flood_until = 1200
+        self.scheduler.directory.resolve.reset_mock()
+        history = (await self.text("/history weekend")).args[0].splitlines()
+        self.assertIn("Group ID -20 | Failed (ChatWriteForbiddenError)", history[1])
+        self.assertIn("Group ID -20 | Sent", history[-1])
+        self.scheduler.directory.resolve.assert_not_awaited()
+        self.bot.lang = "ar"
+        self.assertIn("من 2 دقيقة", (await self.text("/status")).args[0])
+        self.assertIn("سجل الإرسال", (await self.text("/history weekend")).args[0])
+
     async def test_formatting_entities_survive_capture_storage_and_preview(self):
         entities = [types.MessageEntityBold(offset=0, length=4),
                     types.MessageEntityCustomEmoji(offset=10, length=2, document_id=5901234567890)]
@@ -307,6 +365,44 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         picker = await self.click(button_data(current.kwargs["buttons"][0][0]).decode())
         await self.click(button_data(picker.kwargs["buttons"][0][0]).decode())
         self.assertEqual(load_campaigns(self.path)["weekday"].groups, ["-21"])
+
+    async def test_search_joined_groups_by_title_and_username_when_creating(self):
+        for text in ("/new", "weekend", "Sale today", "2h"):
+            prompt = await self.text(text)
+        search = button_data(prompt.kwargs["buttons"][1][0]).decode()
+        self.assertIn("outdated", (await self.click(search, sender=200)).args[0])
+        self.assertIn("Type a keyword", (await self.click(search)).args[0])
+        results = await self.text("APPROVED")
+        self.assertIn("Approved ads", labels(results)[0])
+        self.assertFalse(any("Another group" in label for label in labels(results)))
+        results = await self.click(button_data(results.kwargs["buttons"][0][0]).decode())
+        self.assertTrue(labels(results)[0].startswith("✅"))
+        await self.click(search)
+        missing = await self.text("nonexistent")
+        self.assertIn("No joined groups match", missing.args[0])
+        await self.click(search)
+        results = await self.text("@ANOTHER")
+        self.assertIn("Another group", labels(results)[0])
+        results = await self.click(button_data(results.kwargs["buttons"][0][0]).decode())
+        save = next(button_data(item).decode() for row in results.kwargs["buttons"] for item in row
+                    if button_data(item).startswith(b"save_groups"))
+        await self.click(save)
+        self.assertEqual(load_campaigns(self.path)["weekend"].groups, ["-20", "-21"])
+        self.send.assert_not_awaited()
+
+    async def test_search_when_adding_a_group_can_clear_filter_and_select_a_match(self):
+        await self.create()
+        prompt = await self.text("/addgroup weekend")
+        search = button_data(prompt.kwargs["buttons"][1][0]).decode()
+        await self.click(search)
+        missing = await self.text("nonexistent")
+        show_all = button_data(missing.kwargs["buttons"][-1][1]).decode()
+        self.assertIn("Approved ads", labels(await self.click(show_all))[0])
+        await self.click(search)
+        results = await self.text("another")
+        await self.click(button_data(results.kwargs["buttons"][0][0]).decode())
+        self.assertEqual(load_campaigns(self.path)["weekend"].groups, ["-20", "-21"])
+        self.send.assert_not_awaited()
 
     async def test_runner_registers_and_disconnects_optional_control_client(self):
         client = SimpleNamespace(

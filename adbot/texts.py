@@ -22,13 +22,17 @@ AR = {
     "Remove groups": "حذف جروبات",
     "Disable": "إيقاف",
     "Enable": "تشغيل",
-    "Next sends": "مواعيد الإرسال",
+    "Delivery & schedule": "حالة ومواعيد الإرسال",
+    "Send history": "سجل الإرسال",
     "Send now": "إرسال الآن",
+    "Send to one group": "إرسال لجروب واحد",
     "Delete": "حذف",
     "Preview": "معاينة",
     "Confirm delete": "تأكيد الحذف",
     "Configured groups": "جروبات الحملة",
     "Joined groups": "جروباتي",
+    "Search my groups": "ابحث في جروباتي",
+    "Show all groups": "عرض كل الجروبات",
     "Pause all sending": "إيقاف الإرسال كله",
     "Resume all sending": "تشغيل الإرسال كله",
     "Yes, resume sending": "نعم، شغّل الإرسال",
@@ -45,6 +49,9 @@ AR = {
         "اكتب أرقام الجروبات أو @يوزر أو روابط تيليجرام (افصل بينهم بمسافة)، أو اختار من جروباتي.",
     "Choose a group to remove.": "اختار الجروب اللي عايز تحذفه.",
     "No joined groups found.": "مفيش جروبات منضم ليها.",
+    "Type a keyword from the group's name or @username.": "اكتب كلمة من اسم الجروب أو اليوزر بتاعه.",
+    "Matching groups — choose a result.": "الجروبات المطابقة — اختار نتيجة.",
+    "No joined groups match. Try a different keyword.": "مفيش جروبات مطابقة. جرّب كلمة تانية.",
     "Pick the groups this campaign should post in. Tap again to unselect.":
         "اختار الجروبات اللي الحملة هتنشر فيها. اضغط مرة تانية لإلغاء الاختيار.",
     # results
@@ -67,6 +74,11 @@ AR = {
     "That group is no longer configured for the campaign.": "الجروب ده مش موجود في الحملة.",
     "That group is no longer in your joined list.": "الجروب ده مش في جروباتك دلوقتي.",
     "That group is not configured for the campaign.": "الجروب ده مش مضاف للحملة.",
+    "Choose one group to send the ad to now. The recurring schedule's groups won't change.":
+        "اختار جروب واحد عشان تبعت الإعلان دلوقتي. جروبات الجدول المتكرر مش هتتغيّر.",
+    "Campaign changed. Open it again before sending to a group.": "الحملة اتغيّرت. افتحها تاني قبل ما تبعت لجروب.",
+    "Sent to the selected group.": "الإعلان اتبعت للجروب اللي اخترته.",
+    "Could not send to that group. Check delivery and status.": "الإعلان ماتبعتش للجروب ده. راجع حالة ومواعيد الإرسال.",
     "A campaign must have at least one group. Add another group or delete the campaign.":
         "لازم الحملة يكون فيها جروب واحد على الأقل. ضيف جروب تاني أو احذف الحملة.",
     "Enable the campaign before sending.": "شغّل الحملة الأول قبل الإرسال.",
@@ -90,16 +102,25 @@ AR = {
     "no campaigns": "مفيش حملات",
     "Enabled": "شغّالة",
     "Disabled": "متوقفة",
-    "Never sent": "لسه ماتبعتش",
-    "Last attempt": "آخر محاولة",
+    "No confirmed send": "مفيش إرسال مؤكّد",
+    "Last sent": "آخر إرسال ناجح",
+    "Next send": "الإرسال الجاي",
+    "Not scheduled": "مش مجدول",
+    "Sent": "نجح",
+    "Failed": "فشل",
+    "Latest result": "نتيجة آخر محاولة",
+    "Last error": "آخر خطأ",
+    "Group ID": "رقم الجروب",
+    "No recorded sends or errors yet.": "مفيش عمليات إرسال أو أخطاء متسجّلة لسه.",
+    "Repeated failures — check posting permissions.": "الإرسال فشل أكتر من مرة — راجع صلاحيات النشر.",
+    "Open Campaigns to see the remaining campaigns.": "افتح الحملات عشان تشوف باقي الحملات.",
+    "just now": "دلوقتي",
+    "outside the displayable date range": "خارج نطاق التاريخ المتاح",
     "Every": "كل",
     "Groups": "الجروبات",
     "Groups count": "عدد الجروبات",
-    "Showing the first 12 targets.": "بعرض أول ١٢ جروب بس.",
     "not found among joined groups": "مش موجود في جروباتك",
     "due now": "مستحق دلوقتي",
-    "Next sends:": "مواعيد الإرسال:",
-    "is disabled.": "متوقفة.",
     "Ad text exactly as it will be posted:": "نص الإعلان بالظبط زي ما هيتنشر:",
     "Nothing was sent.": "مفيش حاجة اتبعتت.",
     "Characters": "عدد الحروف",
@@ -112,11 +133,19 @@ HELP_AR = (
     "/campaign الاسم — إدارة حملة\n/preview الاسم — معاينة الإعلان بدون إرسال\n"
     "/edit الاسم — تعديل النص\n/interval الاسم — تغيير المدة\n"
     "/addgroup الاسم — إضافة جروبات\n/removegroup الاسم — حذف جروبات\n"
-    "/enable الاسم أو /disable الاسم\n/sendnow الاسم — إرسال الآن\n/next الاسم — مواعيد الإرسال\n"
+    "/enable الاسم أو /disable الاسم\n/sendnow الاسم — إرسال الآن لكل الجروبات المحددة\n"
+    "/sendgroup الاسم — إرسال الآن لجروب واحد من الحملة\n"
+    "/next الاسم — حالة ومواعيد الإرسال للجروبات\n/history الاسم — آخر عمليات الإرسال والأخطاء\n"
     "/delete الاسم ثم /confirm — حذف\n/cancel — إلغاء الخطوة الحالية"
 )
 
 PATTERNS = [
+    (r"1 minute ago", "من دقيقة"),
+    (r"(\d+) minutes ago", r"من \1 دقيقة"),
+    (r"1 hour ago", "من ساعة"),
+    (r"(\d+) hours ago", r"من \1 ساعة"),
+    (r"1 day ago", "من يوم"),
+    (r"(\d+) days ago", r"من \1 يوم"),
     (r"Telegram requires waiting (\d+) seconds\. Do not press again until then; the bot will not retry by itself\.",
      r"تيليجرام طلب انتظار \1 ثانية. ماتضغطش تاني قبل ما تعدّي، والبوت مش هيعيد المحاولة لوحده."),
     (r"Telegram asked to wait (\d+) more seconds before the group list can load again\.",

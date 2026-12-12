@@ -21,7 +21,7 @@ from .config import (
     shift_entities,
     validate_campaign_name,
 )
-from .scheduler import Scheduler
+from .scheduler import FAILURE_WARNING_THRESHOLD, Scheduler
 from .telegram import FLOOD_WAITS
 from .texts import HELP_AR, translate
 
@@ -31,7 +31,7 @@ ACTIONS = {
     "campaign": "view", "edit": "text", "interval": "interval",
     "addgroup": "add_group", "removegroup": "remove_group",
     "enable": "enable", "disable": "disable", "sendnow": "send", "delete": "delete", "next": "next",
-    "preview": "preview",
+    "preview": "preview", "history": "history", "sendgroup": "send_group",
 }
 
 
@@ -84,6 +84,9 @@ class Flow:
     confirmation: Campaign | None = None
     entities: list | None = None
     nonce: str = field(default_factory=lambda: token_hex(8))
+    searching: bool = False
+    keywords: tuple[str, ...] = ()
+    group_page: int = 0
 
 
 class ControlBot:
@@ -182,7 +185,9 @@ class ControlBot:
             "/pause — stop all sending now\n/resume — resume all sending (asks to confirm)\n"
             "/campaign NAME — manage a campaign\n/preview NAME — show the ad without sending\n/edit NAME — change ad text\n/interval NAME — change interval\n"
             "/addgroup NAME — add groups\n/removegroup NAME — remove groups\n"
-            "/enable NAME or /disable NAME\n/sendnow NAME — send now\n/next NAME — next sends\n"
+            "/enable NAME or /disable NAME\n/sendnow NAME — send now to all configured groups\n"
+            "/sendgroup NAME — send now to one configured group\n"
+            "/next NAME — group delivery status and schedule\n/history NAME — recent sends and errors\n"
             "/delete NAME, then /confirm — delete\n/cancel — discard the current step",
             [[button("Menu", "menu")]],
         )
@@ -217,9 +222,10 @@ class ControlBot:
             [button("Edit ad", f"text:{key}"), button("Change interval", f"interval:{key}")],
             [button("Add groups", f"add_group:{key}"), button("Remove groups", f"remove_group:{key}")],
             [button("Disable", f"disable:{key}") if campaign.enabled else button("Enable", f"enable:{key}"),
-             button("Next sends", f"next:{key}")],
+             button("Delivery & schedule", f"next:{key}")],
             [button("Preview", f"preview:{key}"), button("Send now", f"send:{key}")],
-            [button("Delete", f"delete:{key}")],
+            [button("Send to one group", f"send_group:{key}")],
+            [button("Send history", f"history:{key}"), button("Delete", f"delete:{key}")],
             [button("Back to campaigns", "list:0")],
         ]
         message = campaign.message[:600] + ("…" if len(campaign.message) > 600 else "")
@@ -267,6 +273,14 @@ class ControlBot:
         flow = self.flows.get(owner)
         if not flow:
             return self.menu()
+        if flow.step == "send_group":
+            return await self.send_group_callback(owner, "send_page", f"{flow.nonce}:0")
+        if flow.searching:
+            keywords = tuple(word.lstrip("@") for word in text.casefold().split() if word.lstrip("@"))
+            if not keywords:
+                return self.group_search_prompt(flow)
+            flow.keywords = keywords
+            return await self.group_callback(owner, "groups", f"{flow.nonce}:0")
         if flow.step == "name":
             name = text.strip()
             validate_campaign_name(name)
@@ -320,20 +334,35 @@ class ControlBot:
             return self.confirm(owner)
         if action == "list":
             return self.listing(int(key))
-        if action in {"groups", "pick", "save_groups", "remove_pick", "remove_list", "cancel_groups"}:
+        if action in {"groups", "pick", "save_groups", "remove_pick", "remove_list", "cancel_groups",
+                      "group_search", "group_clear"}:
             return await self.group_callback(owner, action, key)
+        if action in {"send_page", "send_pick", "send_cancel"}:
+            return await self.send_group_callback(owner, action, key)
+        start = 0
+        if action == "next":
+            key, _, offset = key.partition(":")
+            if offset:
+                start = int(offset)
         for campaign in load_campaigns(self.path).values():
             if record_key(campaign.name) == key:
-                return await self.action(owner, action, campaign)
+                return await self.action(owner, action, campaign, start=start)
         raise ValueError("That button has expired. Open /list to start again.")
 
-    async def action(self, owner: int, action: str, campaign: Campaign) -> View:
+    async def action(self, owner: int, action: str, campaign: Campaign, *, start: int = 0) -> View:
         if action == "view":
             return self.details(campaign)
         if action == "next":
-            return await self.next_sends(campaign)
+            return await self.next_sends(campaign, start)
+        if action == "history":
+            return self.send_history(campaign)
         if action == "preview":
             return self.preview(campaign)
+        if action == "send_group":
+            self.check_sendable(campaign)
+            flow = Flow(action, campaign.name, confirmation=campaign)
+            self.flows[owner] = flow
+            return await self.send_group_callback(owner, "send_page", f"{flow.nonce}:0")
         if action in {"enable", "disable"}:
             return self.details(self.update(campaign.name, enabled=action == "enable"))
         if action in {"text", "interval", "add_group", "remove_group", "delete"}:
@@ -350,18 +379,62 @@ class ControlBot:
                 ])
             return self.group_prompt(flow)
         if action == "send":
-            async with self.dispatch_lock:
-                current = find_campaign(load_campaigns(self.path), campaign.name)
-                if reason := current.message_length_error():
-                    raise ValueError(reason)
-                if not current.enabled:
-                    raise ValueError("Enable the campaign before sending.")
-                complete = await self.scheduler.dispatch([current], force=True)
-            return View(
-                "Sent to all selected groups." if complete else "Some or all groups were not sent. Check Status and the runner logs.",
-                [[button("Account status", "status"), button("Campaign", f"view:{record_key(campaign.name)}")]],
-            )
+            return await self.send_now(campaign.name)
         raise ValueError("Unknown action. Open /start to see the menu.")
+
+    def check_sendable(self, campaign: Campaign) -> None:
+        if reason := campaign.message_length_error():
+            raise ValueError(reason)
+        if not campaign.enabled:
+            raise ValueError("Enable the campaign before sending.")
+
+    async def send_now(self, name: str, *, target: str | None = None, expected: Campaign | None = None) -> View:
+        async with self.dispatch_lock:
+            current = find_campaign(load_campaigns(self.path), name)
+            self.check_sendable(current)
+            if target is not None:
+                if current != expected or target not in current.groups:
+                    raise ValueError("Campaign changed. Open it again before sending to a group.")
+                current = replace(current, groups=[target])
+            complete = await self.scheduler.dispatch([current], force=True)
+        if target is None:
+            text = ("Sent to all selected groups." if complete
+                    else "Some or all groups were not sent. Check Status and the runner logs.")
+        else:
+            text = "Sent to the selected group." if complete else "Could not send to that group. Check delivery and status."
+        key = record_key(name)
+        return View(text, [
+            [button("Account status", "status"), button("Delivery & schedule", f"next:{key}")],
+            [button("Campaign", f"view:{key}")],
+        ])
+
+    async def send_group_callback(self, owner: int, action: str, payload: str) -> View:
+        nonce, _, key = payload.partition(":")
+        flow = self.flows.get(owner)
+        if flow is None or flow.nonce != nonce or flow.step != "send_group":
+            raise ValueError("That group selection has expired.")
+        campaign = find_campaign(load_campaigns(self.path), flow.name)
+        if action == "send_cancel":
+            self.flows.pop(owner)
+            return self.details(campaign)
+        if campaign != flow.confirmation:
+            raise ValueError("Campaign changed. Open it again before sending to a group.")
+        self.check_sendable(campaign)
+        if action == "send_pick":
+            target = next((target for target in campaign.groups if record_key(target) == key), None)
+            if target is None:
+                raise ValueError("That group is not configured for the campaign.")
+            self.flows.pop(owner)
+            return await self.send_now(campaign.name, target=target, expected=campaign)
+        async with self.dispatch_lock:
+            groups = await self.account_lookup(self.scheduler.directory.joined, True)
+        titles = {str(group.id): f"{group.title[:40]} ({group.id})" for group in groups.values()}
+        entries = [
+            button(titles.get(target, target[:60]), f"send_pick:{nonce}:{record_key(target)}")
+            for target in campaign.groups
+        ]
+        return self.page("Choose one group to send the ad to now. The recurring schedule's groups won't change.",
+                         entries, int(key), f"send_page:{nonce}", [button("Cancel", f"send_cancel:{nonce}")])
 
     async def create(self, owner: int, flow: Flow, groups: list[str]) -> View:
         groups = await self.merge_targets([], groups)
@@ -396,10 +469,39 @@ class ControlBot:
             return View("Enter groups to remove, or select a configured group.", [
                 [button("Configured groups", f"remove_list:{flow.nonce}:0"), cancel],
             ])
-        rows = [[button("Joined groups", f"groups:{flow.nonce}:0"), cancel]]
+        rows = [[button("Joined groups", f"group_clear:{flow.nonce}"), cancel],
+                [button("Search my groups", f"group_search:{flow.nonce}")]]
         if flow.step == "new_groups" and flow.groups:
             rows.insert(0, [button(f"Save {len(flow.groups)} selected group(s)", f"save_groups:{flow.nonce}")])
         return View("Enter group IDs, @usernames, or Telegram links (separate multiple groups with spaces).", rows)
+
+    def group_search_prompt(self, flow: Flow) -> View:
+        flow.searching = True
+        return View("Type a keyword from the group's name or @username.", [
+            [button("Show all groups", f"group_clear:{flow.nonce}"), button("Cancel", f"cancel_groups:{flow.nonce}")],
+        ])
+
+    def group_picker(self, flow: Flow, groups, start: int) -> View:
+        nonce = flow.nonce
+        chosen = set(flow.groups) if flow.step == "new_groups" else set()
+        entries = []
+        for group in groups.values():
+            fields = (group.title.casefold(), *(name.casefold() for name in group.usernames))
+            if all(any(word in field for field in fields) for word in flow.keywords):
+                label = f"{'✅ ' if str(group.id) in chosen else ''}{group.title[:40]} ({group.id})"
+                entries.append(button(label, f"pick:{nonce}:{group.id}"))
+        back = [button("Search my groups", f"group_search:{nonce}"), button("Cancel", f"cancel_groups:{nonce}")]
+        if flow.keywords:
+            back.insert(1, button("Show all groups", f"group_clear:{nonce}"))
+            caption = ("Matching groups — choose a result." if entries
+                       else "No joined groups match. Try a different keyword.")
+        else:
+            caption = "Pick the groups this campaign should post in. Tap again to unselect." if entries else "No joined groups found."
+        flow.group_page = min(max(start, 0), max(0, (len(entries) - 1) // PAGE_SIZE * PAGE_SIZE))
+        view = self.page(caption, entries, flow.group_page, f"groups:{nonce}", back)
+        if flow.groups:
+            view.buttons.insert(-1, [button(f"Save {len(flow.groups)} selected", f"save_groups:{nonce}")])
+        return view
 
     async def account_lookup(self, operation, *args):
         directory = self.scheduler.directory
@@ -464,21 +566,18 @@ class ControlBot:
             raise ValueError("This menu is outdated. Open the current group picker again.")
         if action == "save_groups" and flow.step == "new_groups":
             return await self.create(owner, flow, flow.groups)
+        if action == "group_search":
+            return self.group_search_prompt(flow)
+        if action == "group_clear":
+            flow.keywords = ()
+            action, key = "groups", "0"
         if action not in {"groups", "pick"}:
             raise ValueError("That group selection has expired.")
         async with self.dispatch_lock:
             groups = await self.account_lookup(self.scheduler.directory.joined, True)
+        flow.searching = False
         if action == "groups":
-            chosen = set(flow.groups) if flow.step == "new_groups" else set()
-            entries = [
-                button(f"{'✅ ' if str(group.id) in chosen else ''}{group.title[:40]} ({group.id})", f"pick:{nonce}:{group.id}")
-                for group in groups.values()
-            ]
-            back = [cancel]
-            if flow.groups:
-                back.insert(0, button(f"Save {len(flow.groups)} selected", f"save_groups:{nonce}"))
-            caption = "Pick the groups this campaign should post in. Tap again to unselect." if entries else "No joined groups found."
-            return self.page(caption, entries, int(key), f"groups:{nonce}", back)
+            return self.group_picker(flow, groups, int(key))
         group_id = int(key)
         if group_id not in groups:
             raise ValueError("That group is no longer in your joined list.")
@@ -488,6 +587,8 @@ class ControlBot:
             flow.groups.remove(key)
         else:
             flow.groups.append(key)
+        if flow.keywords:
+            return self.group_picker(flow, groups, flow.group_page)
         return self.group_prompt(flow)
 
     async def update_groups(self, owner: int, flow: Flow, selected: list[str]) -> View:
@@ -513,9 +614,10 @@ class ControlBot:
 
     def account_status(self) -> View:
         state = self.scheduler.state
+        now = self.scheduler.clock()
         if state.restricted:
             status = "Sending paused: Telegram restricted the personal account."
-        elif state.flood_until > self.scheduler.clock():
+        elif state.flood_until > now:
             status = f"Telegram flood wait: sending paused until {utc(state.flood_until)}."
         else:
             status = "No account-wide sending pause."
@@ -525,10 +627,17 @@ class ControlBot:
                  t(status)]
         if wait:
             lines.append(t(f"Telegram asked to wait {wait} more seconds before the group list can load again."))
-        for name, campaign in load_campaigns(self.path).items():
-            last = max(state.attempts.get(name, {}).values(), default=None)
+        campaigns = list(load_campaigns(self.path).values())
+        for campaign in campaigns[:12]:
+            name = campaign.name
+            groups = state.deliveries.get(name, {}).values()
+            last = max((entry["last_sent"] for entry in groups if entry["last_sent"] is not None), default=None)
             lines.append(f"• {name}: {t('Enabled' if campaign.enabled else 'Disabled')}, "
-                         f"{t('Last attempt')}: {utc(last) if last else t('Never sent')}")
+                         f"{t('Last sent')}: {self.when(last, now)}"
+                         f" | {t('Sent')}: {sum(entry['sent'] for entry in groups)}"
+                         f" | {t('Failed')}: {sum(entry['failed'] for entry in groups)}")
+        if len(campaigns) > 12:
+            lines.append(t("Open Campaigns to see the remaining campaigns."))
         return View("\n".join(lines), [[button("Campaigns", "list:0"), button("Menu", "menu")], [self.pause_button()]])
 
     def pause(self) -> View:
@@ -561,27 +670,79 @@ class ControlBot:
                 f"{t('Every')} \u2066{campaign.interval}\u2069\n{t('Nothing was sent.')}")
         return View(text, back, entities=shift_entities(campaign.entities, prefix))
 
-    async def next_sends(self, campaign: Campaign) -> View:
-        back = [[button("Campaign", f"view:{record_key(campaign.name)}")]]
-        if not campaign.enabled:
-            return View(f"{campaign.name} {self.t('is disabled.')}", back)
-        if reason := campaign.message_length_error():
-            return View(reason, back)
+    def when(self, sent: float | None, now: float) -> str:
+        if sent is None:
+            return self.t("No confirmed send")
+        age = int(max(0, now - sent))
+        if age < 60:
+            relative = self.t("just now")
+        else:
+            divisor, unit = next((size, word) for size, word in ((86400, "day"), (3600, "hour"), (60, "minute"))
+                                 if age >= size)
+            count = age // divisor
+            relative = self.t(f"{count} {unit}{'s' if count != 1 else ''} ago")
+        return f"{relative} ({self.t(utc(sent))})"
+
+    def send_history(self, campaign: Campaign) -> View:
+        key = record_key(campaign.name)
+        t = self.t
+        lines = [f"{t('Send history')}: {campaign.name}"]
+        events = self.scheduler.state.history.get(campaign.name, [])
+        if not events:
+            lines.append(t("No recorded sends or errors yet."))
+        for event in reversed(events):
+            outcome = f"{t('Failed')} ({event['error']})" if event["error"] else t("Sent")
+            lines.append(f"• {t(utc(event['at']))} | {t('Group ID')} {event['group']} | {outcome}")
+        return View("\n".join(lines), [[button("Delivery & schedule", f"next:{key}"), button("Campaign", f"view:{key}")]])
+
+    async def next_sends(self, campaign: Campaign, start: int = 0) -> View:
+        key = record_key(campaign.name)
+        back = [[button("Send history", f"history:{key}"), button("Campaign", f"view:{key}")]]
+        t = self.t
         async with self.dispatch_lock:
+            campaign = find_campaign(load_campaigns(self.path), campaign.name)
             state = self.scheduler.state
             now = self.scheduler.clock()
             if state.restricted or state.flood_until > now:
                 return View(self.account_status().text, back)
-            lines = []
+            lines = [f"{t('Delivery & schedule')}: {campaign.name}"]
+            start = min(max(start, 0), (len(campaign.groups) - 1) // PAGE_SIZE * PAGE_SIZE)
+            delivery = state.deliveries.get(campaign.name, {})
+            reason = campaign.message_length_error()
+            if reason:
+                lines.append(t(reason))
             seen = set()
-            for target in campaign.groups[:12]:
+            for target in campaign.groups[start:start + PAGE_SIZE]:
                 group = await self.account_lookup(self.scheduler.directory.resolve, target)
                 if not group:
-                    lines.append(f"{target[:75]}: {self.t('not found among joined groups')}")
+                    lines.append(f"{target[:75]}: {t('not found among joined groups')}")
                 elif group.id not in seen:
                     seen.add(group.id)
-                    due = state.next_due(campaign, str(group.id))
-                    lines.append(f"{group.title[:75]}: {self.t('due now') if due <= now else utc(due)}")
-            if len(campaign.groups) > 12:
-                lines.append(self.t("Showing the first 12 targets."))
-        return View(f"{self.t('Next sends:')} {campaign.name}\n" + "\n".join(lines), back)
+                    group_id = str(group.id)
+                    result = delivery.get(group_id)
+                    due = state.next_due(campaign, group_id)
+                    if not campaign.enabled:
+                        next_send = t("Disabled")
+                    elif state.paused or reason:
+                        next_send = t("Not scheduled")
+                    else:
+                        next_send = t("due now") if due <= now else t(utc(due))
+                    lines.extend([
+                        f"\n• {group.title[:64]} ({group_id})",
+                        f"{t('Last sent')}: {self.when(result['last_sent'] if result else None, now)}",
+                        f"{t('Next send')}: {next_send} | {t('Sent')}: {result['sent'] if result else 0}"
+                        f" | {t('Failed')}: {result['failed'] if result else 0}",
+                    ])
+                    if result:
+                        outcome = t("Sent" if result["ok"] else "Failed")
+                        lines.append(f"{t('Latest result')}: {outcome} ({t(utc(result['last_at']))})")
+                        if result["last_error"]:
+                            lines.append(f"{t('Last error')}: {result['last_error']}")
+                        if result["streak"] >= FAILURE_WARNING_THRESHOLD:
+                            lines.append(t("Repeated failures — check posting permissions."))
+        nav = []
+        if start:
+            nav.append(button("Previous", f"next:{key}:{start - PAGE_SIZE}"))
+        if start + PAGE_SIZE < len(campaign.groups):
+            nav.append(button("Next", f"next:{key}:{start + PAGE_SIZE}"))
+        return View("\n".join(lines), ([nav] if nav else []) + back)
