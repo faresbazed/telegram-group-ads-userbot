@@ -89,7 +89,7 @@ class Flow:
     searching: bool = False
     keywords: tuple[str, ...] = ()
     group_page: int = 0
-    group_titles: dict[str, str] = field(default_factory=dict)
+    recipient_labels: dict[str, str] = field(default_factory=dict)
 
 
 class ControlBot:
@@ -390,18 +390,11 @@ class ControlBot:
             if action != "schedule_groups":
                 self.check_sendable(campaign)
             flow = Flow(action, campaign.name, confirmation=campaign)
+            flow.recipient_labels, scheduled = await self.recipient_options(campaign)
             if action == "schedule_groups":
-                flow.groups = list(dict.fromkeys(campaign.recipients))
-            if not self.scheduler.state.restricted and self.scheduler.clock() >= self.scheduler.state.flood_until:
-                try:
-                    async with self.dispatch_lock:
-                        groups = await self.account_lookup(self.scheduler.directory.joined, True)
-                except FLOOD_WAITS:
-                    pass
-                else:
-                    flow.group_titles = {str(group.id): f"{group.title[:40]} ({group.id})" for group in groups.values()}
+                flow.groups = scheduled
             self.flows[owner] = flow
-            return self.recipient_picker(flow, campaign, 0)
+            return self.recipient_picker(flow, 0)
         if action in {"enable", "disable"}:
             return self.details(self.update(campaign.name, enabled=action == "enable"))
         if action in {"text", "interval", "add_group", "remove_group", "delete"}:
@@ -448,16 +441,62 @@ class ControlBot:
             [button("Campaign", f"view:{key}")],
         ])
 
-    def recipient_picker(self, flow: Flow, campaign: Campaign, start: int, *, empty: bool = False) -> View:
+    async def recipient_options(self, campaign: Campaign) -> tuple[dict[str, str], list[str]]:
+        directory = self.scheduler.directory
+        state = self.scheduler.state
+        refs = {target: group_ref(target) for target in campaign.groups}
+        resolved = {}
+        async with self.dispatch_lock:
+            groups = getattr(directory, "groups", {})
+            if not state.restricted and self.scheduler.clock() >= state.flood_until:
+                try:
+                    groups = await self.account_lookup(directory.joined, True)
+                    for target, ref in refs.items():
+                        if ref not in resolved:
+                            try:
+                                resolved[ref] = await self.account_lookup(directory.resolve, target)
+                            except errors.UserBannedInChannelError:
+                                resolved[ref] = None
+                except FLOOD_WAITS:
+                    pass
+            cached = getattr(directory, "lookups", {})
+        usernames = {name.casefold(): group for group in groups.values() for name in group.usernames}
+        options = {}
+        checked = set()
+        recipients = set(campaign.recipients)
+        for target, ref in refs.items():
+            kind, value = ref
+            group = resolved.get(ref, cached.get(ref))
+            if group is None and kind == "username":
+                group = usernames.get(value)
+            if group is not None:
+                group_id = str(group.id)
+            elif kind == "channel_id":
+                group_id = str(utils.get_peer_id(types.PeerChannel(int(value))))
+            elif kind == "id" and value.startswith("-"):
+                group_id = value
+            else:
+                group_id = None
+            key = ("chat", group_id) if group_id is not None else ref
+            if key not in options or target == group_id:
+                options[key] = target
+            if target in recipients:
+                checked.add(key)
+        titles = {str(group.id): f"{group.title[:40]} ({group.id})" for group in groups.values()}
+        labels = {target: titles.get(key[1], target[:60]) if key[0] == "chat" else target[:60]
+                  for key, target in options.items()}
+        return labels, [target for key, target in options.items() if key in checked]
+
+    def recipient_picker(self, flow: Flow, start: int, *, empty: bool = False) -> View:
         nonce = flow.nonce
         single = flow.step == "send_group"
         scheduled = flow.step == "schedule_groups"
         chosen = set(flow.groups)
-        options = list(dict.fromkeys(campaign.groups))
+        options = flow.recipient_labels
         entries = [
-            button(f"{'✅ ' if target in chosen else ''}{flow.group_titles.get(target, target[:60])}",
+            button(f"{'✅ ' if target in chosen else ''}{label}",
                    f"send_pick:{nonce}:{record_key(target)}")
-            for target in options
+            for target, label in options.items()
         ]
         back = [button("Back", f"send_cancel:{nonce}")]
         caption = "Choose one group to send the ad to now. The recurring schedule's groups won't change."
@@ -492,9 +531,9 @@ class ControlBot:
         if not scheduled:
             self.check_sendable(campaign)
         if action == "send_page":
-            return self.recipient_picker(flow, campaign, int(key))
+            return self.recipient_picker(flow, int(key))
         if action == "send_pick":
-            target = next((target for target in campaign.groups if record_key(target) == key), None)
+            target = next((target for target in flow.recipient_labels if record_key(target) == key), None)
             if target is None:
                 raise ValueError("That group is not configured for the campaign.")
             if flow.step == "send_group":
@@ -507,14 +546,14 @@ class ControlBot:
         elif flow.step == "send_group":
             raise ValueError("That group selection has expired.")
         elif action == "recipient_all":
-            flow.groups = list(dict.fromkeys(campaign.groups))
+            flow.groups = list(flow.recipient_labels)
         elif action == "recipient_clear":
             flow.groups.clear()
         elif action == "recipient_save":
             chosen = set(flow.groups)
-            selected = [target for target in dict.fromkeys(campaign.groups) if target in chosen]
+            selected = [target for target in flow.recipient_labels if target in chosen]
             if not selected:
-                return self.recipient_picker(flow, campaign, flow.group_page, empty=True)
+                return self.recipient_picker(flow, flow.group_page, empty=True)
             if scheduled:
                 with edit_campaigns(self.path, timeout=0) as campaigns:
                     if find_campaign(campaigns, campaign.name) != campaign:
@@ -526,7 +565,7 @@ class ControlBot:
             self.flows.pop(owner)
             return await self.send_now(campaign.name, targets=selected, expected=campaign)
         flow.nonce = token_hex(8)
-        return self.recipient_picker(flow, campaign, flow.group_page)
+        return self.recipient_picker(flow, flow.group_page)
 
     async def create(self, owner: int, flow: Flow, groups: list[str]) -> View:
         groups = await self.merge_targets([], groups)

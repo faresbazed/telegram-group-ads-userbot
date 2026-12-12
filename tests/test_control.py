@@ -285,6 +285,23 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, ["-20", "-21"])
 
+    async def test_recipient_picker_collapses_aliases_and_unchecking_excludes_the_chat(self):
+        await self.create()
+        self.bot.update("weekend", groups=["@ads_group", "-20", "https://t.me/+AdsInvite", "-21"],
+                        selected_groups=["@ads_group", "-21"], enabled=True)
+        key = record_key("weekend")
+        picker = await self.click(f"schedule_groups:{key}")
+        self.assertIn("Selected: 2 / 2", picker.args[0])
+        self.assertEqual(labels(picker)[:2], ["✅ Approved ads (-20)", "✅ Another group (-21)"])
+        picker = await self.click(menu_button(picker, "✅ Approved ads (-20)"))
+        await self.click(menu_button(picker, "Save selection"))
+        self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, ["-21"])
+        await self.text("/sendnow weekend")
+        self.send.assert_awaited_once_with("another_peer", "Sale today", formatting_entities=None, parse_mode=None)
+        picker = await self.click(f"send_selected:{key}")
+        self.assertIn("Selected: 0 / 2", picker.args[0])
+        self.assertEqual(labels(picker)[:2], ["Approved ads (-20)", "Another group (-21)"])
+
     async def test_delivery_shows_confirmed_send_separately_from_failures(self):
         await self.create()
         await self.text("/enable weekend")
