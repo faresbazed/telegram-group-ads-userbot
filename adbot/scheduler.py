@@ -165,7 +165,7 @@ class Scheduler:
                 continue
             self.oversized_campaigns.discard(campaign.name)
             seen = set()
-            for index, target in enumerate(campaign.groups, start=1):
+            for index, target in enumerate(campaign.recipients, start=1):
                 reference = (campaign.name, index, target)
                 try:
                     group = await self.directory.resolve(target)

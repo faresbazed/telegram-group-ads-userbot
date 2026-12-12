@@ -195,6 +195,133 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Sending is paused", (await self.click(picked)).args[0])
         self.send.assert_not_awaited()
 
+    async def test_scheduled_groups_menu_limits_dispatch_and_keeps_configured_groups(self):
+        await self.create()
+        self.bot.update("weekend", groups=["-20", "-21", "-22"])
+        third = Group(-22, "Third group", (), "third_peer")
+        self.scheduler.directory.resolve.side_effect = {"-20": self.group, "-21": self.extra, "-22": third}.get
+        self.scheduler.directory.joined.return_value[-22] = third
+
+        menu = await self.text("hello")
+        campaigns = await self.click(menu_button(menu, "Campaign groups"))
+        options = await self.click(menu_button(campaigns, "Disabled: weekend"))
+        picker = await self.click(menu_button(options, "Choose scheduled groups"))
+        self.assertIn("Selected: 3 / 3", picker.args[0])
+        cleared = await self.click(menu_button(picker, "Clear selection"))
+        empty = await self.click(menu_button(cleared, "Save selection"))
+        self.assertIn("Select at least one group", empty.args[0])
+        picker = await self.click(menu_button(empty, "Select all"))
+        picker = await self.click(menu_button(picker, "✅ Third group (-22)"))
+        save = menu_button(picker, "Save selection")
+        self.assertIn("expired", (await self.click(save, sender=200)).args[0])
+        self.send.assert_not_awaited()
+        options = await self.click(save)
+        self.assertIn("Scheduled groups: 2 / 3", options.args[0])
+        self.assertIn("expired", (await self.click(save)).args[0])
+
+        details = await self.click(menu_button(options, "Back"))
+        await self.click(menu_button(details, "Enable"))
+        campaign = load_campaigns(self.path)["weekend"]
+        self.assertEqual(campaign.groups, ["-20", "-21", "-22"])
+        self.assertEqual(campaign.recipients, ["-20", "-21"])
+        await self.scheduler.dispatch([campaign])
+        self.assertEqual([call.args[0] for call in self.send.await_args_list], ["peer", "another_peer"])
+        delivery = (await self.text("/next weekend")).args[0]
+        self.assertIn("Third group (-22)\nLast sent: No confirmed send\nNext send: Not scheduled", delivery)
+
+    async def test_send_now_menu_sends_to_checked_groups_across_pages_without_changing_schedule(self):
+        await self.create()
+        groups = {-20: self.group, -21: self.extra}
+        groups.update({i: Group(i, f"Extra {i}", (), f"peer{i}") for i in range(-22, -29, -1)})
+        self.scheduler.directory.resolve.side_effect = {str(i): group for i, group in groups.items()}.get
+        self.scheduler.directory.joined.return_value = groups
+        self.bot.update("weekend", groups=[str(i) for i in groups], selected_groups=["-21"], enabled=True)
+        menu = await self.text("menu")
+        campaigns = await self.click(menu_button(menu, "Send now"))
+        picker = await self.click(menu_button(campaigns, "Enabled: weekend"))
+        self.assertIn("Selected: 0 / 9", picker.args[0])
+        picker = await self.click(menu_button(picker, "Approved ads (-20)"))
+        picker = await self.click(menu_button(picker, "Next"))
+        picker = await self.click(menu_button(picker, "Extra -28 (-28)"))
+        self.assertIn("Selected: 2 / 9", picker.args[0])
+        self.send.assert_not_awaited()
+        sent = await self.click(menu_button(picker, "Send to selected groups"))
+        self.assertIn("Sent to all selected groups", sent.args[0])
+        self.assertEqual([call.args[0] for call in self.send.await_args_list], ["peer", "peer-28"])
+        self.assertEqual(load_campaigns(self.path)["weekend"].recipients, ["-21"])
+
+    async def test_adding_and_removing_groups_preserves_explicit_recipients(self):
+        await self.create()
+        self.bot.update("weekend", selected_groups=["-20"])
+        await self.text("/addgroup weekend")
+        await self.text("-21")
+        campaign = load_campaigns(self.path)["weekend"]
+        self.assertEqual(campaign.groups, ["-20", "-21"])
+        self.assertEqual(campaign.recipients, ["-20"])
+        await self.text("/removegroup weekend")
+        self.assertIn("last selected group", (await self.text("-20")).args[0])
+        await self.text("-21")
+        self.assertEqual(load_campaigns(self.path)["weekend"].recipients, ["-20"])
+
+    async def test_old_recipient_checklist_cannot_send_or_save_a_changed_selection(self):
+        await self.create()
+        self.bot.update("weekend", groups=["-20", "-21"], enabled=True)
+        key = record_key("weekend")
+        for action, confirm in (("send_selected", "Send to selected groups"), ("schedule_groups", "Save selection")):
+            with self.subTest(action=action):
+                picker = await self.click(f"{action}:{key}")
+                picker = await self.click(menu_button(picker, "Clear selection"))
+                first = await self.click(menu_button(picker, "Approved ads (-20)"))
+                latest = await self.click(menu_button(first, "Another group (-21)"))
+                self.assertIn("Selected: 1 / 2", first.args[0])
+                self.assertIn("Selected: 2 / 2", latest.args[0])
+                self.assertIn("expired", (await self.click(menu_button(first, confirm))).args[0])
+                self.assertIsNone(load_campaigns(self.path)["weekend"].selected_groups)
+                self.send.assert_not_awaited()
+                await self.click(menu_button(latest, confirm))
+                if action == "send_selected":
+                    self.assertEqual([call.args[0] for call in self.send.await_args_list], ["peer", "another_peer"])
+                    self.send.reset_mock()
+                else:
+                    self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, ["-20", "-21"])
+
+    async def test_recipient_picker_collapses_aliases_and_unchecking_excludes_the_chat(self):
+        await self.create()
+        self.bot.update("weekend", groups=["@ads_group", "-20", "https://t.me/+AdsInvite", "-21"],
+                        selected_groups=["@ads_group", "-21"], enabled=True)
+        key = record_key("weekend")
+        picker = await self.click(f"schedule_groups:{key}")
+        self.assertIn("Selected: 2 / 2", picker.args[0])
+        self.assertEqual(labels(picker)[:2], ["✅ Approved ads (-20)", "✅ Another group (-21)"])
+        picker = await self.click(menu_button(picker, "✅ Approved ads (-20)"))
+        await self.click(menu_button(picker, "Save selection"))
+        self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, ["-21"])
+        await self.text("/sendnow weekend")
+        self.send.assert_awaited_once_with("another_peer", "Sale today", formatting_entities=None, parse_mode=None)
+        picker = await self.click(f"send_selected:{key}")
+        self.assertIn("Selected: 0 / 2", picker.args[0])
+        self.assertEqual(labels(picker)[:2], ["Approved ads (-20)", "Another group (-21)"])
+
+    async def test_saving_aliased_recipients_prefers_a_private_link_to_an_invite(self):
+        await self.create()
+        channel_id = utils.get_peer_id(types.PeerChannel(1234))
+        group = Group(channel_id, "Private ads", (), "private_peer")
+        invite = "https://t.me/+PrivateInvite"
+        private_link = "https://t.me/c/1234/42"
+        targets = {invite: group, private_link: group}
+        self.scheduler.directory.joined.return_value = {channel_id: group}
+        self.scheduler.directory.resolve.side_effect = targets.get
+        self.bot.update("weekend", groups=[invite, private_link], enabled=True)
+
+        picker = await self.click(f"schedule_groups:{record_key('weekend')}")
+        self.assertIn("Selected: 1 / 1", picker.args[0])
+        await self.click(menu_button(picker, "Save selection"))
+        del targets[invite]
+        await self.text("/sendnow weekend")
+
+        self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, [private_link])
+        self.send.assert_awaited_once_with("private_peer", "Sale today", formatting_entities=None, parse_mode=None)
+
     async def test_delivery_shows_confirmed_send_separately_from_failures(self):
         await self.create()
         await self.text("/enable weekend")
@@ -484,6 +611,9 @@ ARABIC = __import__("re").compile("[\u0600-\u06ff]")
 def labels(response):
     return [item.text for row in response.kwargs.get("buttons") or [] for item in row]
 
+def menu_button(response, label):
+    return next(button_data(item).decode() for row in response.kwargs["buttons"] for item in row if item.text == label)
+
 
 class ArabicAndPauseTests(unittest.IsolatedAsyncioTestCase):
     text = ControlTests.text
@@ -493,6 +623,14 @@ class ArabicAndPauseTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         ControlTests.setUp(self)
         self.bot = ControlBot(self.path, self.scheduler, asyncio.Lock(), frozenset({100, 200}), lang="ar")
+
+    async def test_scheduled_group_menu_controls_are_arabic(self):
+        await self.create()
+        picker = await self.click(f"schedule_groups:{record_key('weekend')}")
+        self.assertIn("اختيار الكل", labels(picker))
+        self.assertIn("مسح الاختيارات", labels(picker))
+        self.assertIn("حفظ الاختيارات", labels(picker))
+        self.assertIn("القائمة", labels(picker))
 
     async def test_screens_and_buttons_are_arabic(self):
         await self.create()

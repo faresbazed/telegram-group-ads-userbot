@@ -15,11 +15,21 @@ AR = {
     "Cancel": "إلغاء",
     "Campaign": "الحملة",
     "Back to campaigns": "رجوع للحملات",
+    "Back": "رجوع",
+    "Choose a campaign": "اختار حملة",
     # campaign buttons
     "Edit ad": "تعديل الإعلان",
     "Change interval": "تغيير المدة",
     "Add groups": "إضافة جروبات",
     "Remove groups": "حذف جروبات",
+    "Campaign groups": "جروبات الحملة",
+    "Choose scheduled groups": "اختيار جروبات الإرسال المجدول",
+    "Scheduled groups": "جروبات الإرسال المجدول",
+    "Select all": "اختيار الكل",
+    "Clear selection": "مسح الاختيارات",
+    "Save selection": "حفظ الاختيارات",
+    "Send to selected groups": "إرسال للجروبات المختارة",
+    "Selected": "المختار",
     "Disable": "إيقاف",
     "Enable": "تشغيل",
     "Delivery & schedule": "حالة ومواعيد الإرسال",
@@ -40,6 +50,8 @@ AR = {
     "No campaigns configured.": "مفيش حملات لسه.",
     "Enter a new campaign name, for example weekend_sale.": "اكتب اسم الحملة الجديدة بحروف إنجليزي وأرقام، مثال: weekend_sale",
     "Enter the ad text to post.": "اكتب نص الإعلان اللي هيتنشر.",
+    "Enter the replacement ad text.": "اكتب نص الإعلان الجديد.",
+    "Enter the new interval, for example 30m or 2h.": "اكتب المدة الجديدة، مثال: 30m أو 2h.",
     "Enter an interval, for example 30m, 2h, or 1d.": "اكتب المدة بين كل إرسال، مثال: 30m أو 2h أو 1d.",
     "Use the confirm button or /confirm to delete, or /cancel.": "اضغط زر التأكيد أو اكتب /confirm للحذف، أو /cancel للإلغاء.",
     "Enter the replacement ad text, or /cancel.": "اكتب نص الإعلان الجديد، أو /cancel للإلغاء.",
@@ -47,6 +59,14 @@ AR = {
     "Enter groups to remove, or select a configured group.": "اكتب الجروبات اللي عايز تحذفها، أو اختار من جروبات الحملة.",
     "Enter group IDs, @usernames, or Telegram links (separate multiple groups with spaces).":
         "اكتب أرقام الجروبات أو @يوزر أو روابط تيليجرام (افصل بينهم بمسافة)، أو اختار من جروباتي.",
+    "Choose or search your joined groups. You can also enter IDs, usernames or links separated by spaces.":
+        "اختار أو ابحث في جروباتك. ممكن كمان تكتب أرقام الجروبات أو اليوزرات أو الروابط وتفصل بينهم بمسافات.",
+    "Choose which groups receive scheduled posts.": "اختار الجروبات اللي هيوصلها الإرسال المجدول.",
+    "Choose groups for this send only. The recurring schedule won't change.":
+        "اختار جروبات للإرسال ده بس. الجدول المتكرر مش هيتغيّر.",
+    "Select at least one group.": "اختار جروب واحد على الأقل.",
+    "Choose another scheduled group before removing the last selected group.":
+        "اختار جروب تاني للإرسال المجدول قبل ما تحذف آخر جروب مختار.",
     "Choose a group to remove.": "اختار الجروب اللي عايز تحذفه.",
     "No joined groups found.": "مفيش جروبات منضم ليها.",
     "Type a keyword from the group's name or @username.": "اكتب كلمة من اسم الجروب أو اليوزر بتاعه.",
@@ -129,12 +149,13 @@ AR = {
 }
 
 HELP_AR = (
+    "استخدم أزرار القائمة لإدارة الحملات واختيار الجروبات. الأوامر اختصارات اختيارية.\n\n"
     "/start — القائمة\n/list — الحملات\n/new — حملة جديدة\n/status — حالة الحساب\n"
     "/pause — إيقاف الإرسال كله فورًا\n/resume — تشغيل الإرسال كله (بيطلب تأكيد)\n"
     "/campaign الاسم — إدارة حملة\n/preview الاسم — معاينة الإعلان بدون إرسال\n"
     "/edit الاسم — تعديل النص\n/interval الاسم — تغيير المدة\n"
     "/addgroup الاسم — إضافة جروبات\n/removegroup الاسم — حذف جروبات\n"
-    "/enable الاسم أو /disable الاسم\n/sendnow الاسم — إرسال الآن لكل الجروبات المحددة\n"
+    "/enable الاسم أو /disable الاسم\n/sendnow الاسم — إرسال الآن للجروبات المجدولة\n"
     "/sendgroup الاسم — إرسال الآن لجروب واحد من الحملة\n"
     "/next الاسم — حالة ومواعيد الإرسال للجروبات\n/history الاسم — آخر عمليات الإرسال والأخطاء\n"
     "/delete الاسم ثم /confirm — حذف\n/cancel — إلغاء الخطوة الحالية"

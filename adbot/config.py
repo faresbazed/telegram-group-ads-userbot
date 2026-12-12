@@ -101,6 +101,7 @@ class Campaign:
     enabled: bool = True
     entities: list[dict] | None = None
     delivery_id: str | None = None
+    selected_groups: list[str] | None = None
 
     def __post_init__(self) -> None:
         validate_campaign_name(self.name)
@@ -110,6 +111,12 @@ class Campaign:
             raise ValueError("campaign must have at least one group")
         for group in self.groups:
             group_ref(group)
+        if self.selected_groups is not None and not (
+            isinstance(self.selected_groups, list)
+            and self.selected_groups
+            and all(group in self.groups for group in self.selected_groups)
+        ):
+            raise ValueError("selected groups must be a nonempty subset of the campaign's groups")
         parse_interval(self.interval)
         if not isinstance(self.enabled, bool):
             raise ValueError("campaign enabled must be true or false")
@@ -138,6 +145,10 @@ class Campaign:
     @property
     def delivery_key(self) -> str:
         return self.name if self.delivery_id is None else f"{self.name}:{self.delivery_id}"
+
+    @property
+    def recipients(self) -> list[str]:
+        return self.groups if self.selected_groups is None else self.selected_groups
 
     def message_length_error(self) -> str | None:
         if len(self.message) > MAX_MESSAGE_LENGTH:
