@@ -6,7 +6,7 @@ from pathlib import Path
 from secrets import token_hex
 
 from filelock import Timeout
-from telethon import Button, errors, events
+from telethon import Button, errors, events, types, utils
 
 from .config import (
     MAX_MESSAGE_LENGTH,
@@ -739,10 +739,17 @@ class ControlBot:
                     continue
                 group = await self.account_lookup(self.scheduler.directory.resolve, target)
                 if not group:
-                    lines.append(f"{target[:75]}: {t('not found among joined groups')}")
-                elif group.id not in seen:
-                    seen.add(group.id)
+                    kind, value = group_ref(target)
+                    group_id = str(utils.get_peer_id(types.PeerChannel(int(value)))) if kind == "channel_id" else value
+                    if kind not in {"id", "channel_id"} or group_id not in delivery:
+                        lines.append(f"{target[:75]}: {t('not found among joined groups')}")
+                    elif group_id not in seen:
+                        seen.add(group_id)
+                        label = f"{t('Group ID')} {group_id} — {t('not found among joined groups')}"
+                        lines.extend(self.delivery_lines(label, delivery[group_id], t("Not scheduled"), now))
+                elif str(group.id) not in seen:
                     group_id = str(group.id)
+                    seen.add(group_id)
                     result = delivery.get(group_id)
                     due = state.next_due(campaign, group_id)
                     if not campaign.enabled:

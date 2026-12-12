@@ -255,6 +255,18 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Repeated failures", delivery)
         self.scheduler.directory.resolve.assert_not_awaited()
 
+    async def test_departed_group_with_known_id_shows_saved_delivery(self):
+        await self.create()
+        await self.text("/enable weekend")
+        await self.text("/sendnow weekend")
+        directory = GroupDirectory(self.scheduler.directory.client)
+        directory.expires = float("inf")
+        self.scheduler.directory = directory
+        delivery = (await self.text("/next weekend")).args[0]
+        self.assertIn("Group ID -20 — not found among joined groups", delivery)
+        self.assertIn("Last sent: just now (1970-01-01 00:16 UTC)", delivery)
+        self.assertIn("Next send: Not scheduled | Sent: 1 | Failed: 0", delivery)
+
     async def test_formatting_entities_survive_capture_storage_and_preview(self):
         entities = [types.MessageEntityBold(offset=0, length=4),
                     types.MessageEntityCustomEmoji(offset=10, length=2, document_id=5901234567890)]
