@@ -252,3 +252,8 @@ else
     printf 'Start the bot with: cd %q && ' "$repo"
     printf '%q ' "${run[@]}" run; printf '\n'
 fi
+if [[ -n $bot_token ]]; then
+    printf '%s\n' 'In your control bot: /status for an overview, /next NAME for group delivery, /history NAME for recent results.'
+    printf '%s\n' 'Use /sendgroup NAME to send a campaign once to one configured group.'
+    printf '%s\n' 'Choose Search my groups when creating a campaign or adding groups.'
+fi

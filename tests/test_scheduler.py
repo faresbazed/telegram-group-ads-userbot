@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, call
 from telethon import errors
 
 from adbot.config import Campaign, write_json
-from adbot.scheduler import Schedule, Scheduler
+from adbot.scheduler import HISTORY_LIMIT, Schedule, Scheduler
 from adbot.telegram import Group
 
 
@@ -67,6 +67,48 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             formatting_entities=[types.MessageEntityCustomEmoji(offset=2, length=2, document_id=42)],
             parse_mode=None,
         )
+
+    async def test_delivery_results_persist_per_campaign_and_group(self):
+        async def finish_send(peer, *args, **kwargs):
+            self.now += 5
+            if peer == "peer2":
+                raise errors.ChatWriteForbiddenError(request=None)
+
+        self.send.side_effect = finish_send
+        with self.assertLogs(level="WARNING"):
+            await self.scheduler().dispatch([self.campaign])
+        state = Schedule(self.path)
+        self.assertEqual(state.attempts["sale"], {"-1": 1000, "-2": 1005})
+        self.assertEqual(state.deliveries["sale"]["-1"]["last_sent"], 1005)
+        self.assertEqual(state.deliveries["sale"]["-2"], {
+            "last_sent": None, "last_at": 1010, "last_error": "ChatWriteForbiddenError",
+            "ok": False, "sent": 0, "failed": 1, "streak": 1,
+        })
+        self.send.side_effect = None
+        await self.scheduler().dispatch([
+            Campaign("other", "different ad", ["@two"], "30m"),
+            Campaign("sale", "same ad", ["@two"], "30m"),
+        ], force=True)
+        state = Schedule(self.path)
+        self.assertEqual(state.deliveries["sale"]["-2"], {
+            "last_sent": 1010, "last_at": 1010, "last_error": "ChatWriteForbiddenError",
+            "ok": True, "sent": 1, "failed": 1, "streak": 0,
+        })
+        self.assertEqual(state.deliveries["other"]["-2"]["failed"], 0)
+        self.assertEqual([event["error"] for event in state.history["sale"]], [None, "ChatWriteForbiddenError", None])
+
+    def test_legacy_attempts_are_not_confirmed_sends_and_history_is_bounded(self):
+        write_json(self.path, {"attempts": {"sale": {"-1": 999}}, "slow_until": {}, "flood_until": 0})
+        state = Schedule(self.path)
+        self.assertFalse(state.deliveries)
+        self.assertEqual(state.next_due(self.campaign, "-1"), 2799)
+        for second in range(HISTORY_LIMIT + 5):
+            state.record_result("sale", "-1", 1000 + second)
+        state.save()
+        state = Schedule(self.path)
+        self.assertEqual(state.deliveries["sale"]["-1"]["sent"], HISTORY_LIMIT + 5)
+        self.assertEqual(len(state.history["sale"]), HISTORY_LIMIT)
+        self.assertEqual(state.history["sale"][0]["at"], 1005)
 
     async def test_disabled_and_manual_send(self):
         paused = Campaign("paused", "paused", ["@two"], "1h", False)
