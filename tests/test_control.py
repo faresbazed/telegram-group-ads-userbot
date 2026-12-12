@@ -238,6 +238,23 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Sent: 1 | Failed: 0", (await self.text("/next weekend")).args[0])
         self.assertEqual((await self.text("/history weekend")).args[0].count("Group ID -20"), 1)
 
+    async def test_restricted_account_shows_selected_campaign_delivery_without_lookup(self):
+        await self.create()
+        await self.text("/enable weekend")
+        self.send.side_effect = errors.ChatWriteForbiddenError(request=None)
+        with self.assertLogs(level="WARNING"):
+            for _ in range(3):
+                await self.text("/sendnow weekend")
+        self.state.restricted = True
+        self.scheduler.directory.resolve.reset_mock()
+        delivery = (await self.text("/next weekend")).args[0]
+        self.assertIn("Delivery & schedule: weekend", delivery)
+        self.assertIn("Telegram restricted the personal account", delivery)
+        self.assertIn("Group ID -20", delivery)
+        self.assertIn("Next send: Not scheduled | Sent: 0 | Failed: 3", delivery)
+        self.assertIn("Repeated failures", delivery)
+        self.scheduler.directory.resolve.assert_not_awaited()
+
     async def test_formatting_entities_survive_capture_storage_and_preview(self):
         entities = [types.MessageEntityBold(offset=0, length=4),
                     types.MessageEntityCustomEmoji(offset=10, length=2, document_id=5901234567890)]

@@ -111,6 +111,7 @@ AR = {
     "Latest result": "نتيجة آخر محاولة",
     "Last error": "آخر خطأ",
     "Group ID": "رقم الجروب",
+    "Saved group deliveries:": "نتائج الإرسال المحفوظة للجروبات:",
     "No recorded sends or errors yet.": "مفيش عمليات إرسال أو أخطاء متسجّلة لسه.",
     "Repeated failures — check posting permissions.": "الإرسال فشل أكتر من مرة — راجع صلاحيات النشر.",
     "Open Campaigns to see the remaining campaigns.": "افتح الحملات عشان تشوف باقي الحملات.",

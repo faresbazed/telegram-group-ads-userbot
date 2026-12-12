@@ -695,6 +695,23 @@ class ControlBot:
             lines.append(f"• {t(utc(event['at']))} | {t('Group ID')} {event['group']} | {outcome}")
         return View("\n".join(lines), [[button("Delivery & schedule", f"next:{key}"), button("Campaign", f"view:{key}")]])
 
+    def delivery_lines(self, label: str, result: dict | None, next_send: str, now: float) -> list[str]:
+        t = self.t
+        lines = [
+            f"\n• {label}",
+            f"{t('Last sent')}: {self.when(result['last_sent'] if result else None, now)}",
+            f"{t('Next send')}: {next_send} | {t('Sent')}: {result['sent'] if result else 0}"
+            f" | {t('Failed')}: {result['failed'] if result else 0}",
+        ]
+        if result:
+            outcome = t("Sent" if result["ok"] else "Failed")
+            lines.append(f"{t('Latest result')}: {outcome} ({t(utc(result['last_at']))})")
+            if result["last_error"]:
+                lines.append(f"{t('Last error')}: {result['last_error']}")
+            if result["streak"] >= FAILURE_WARNING_THRESHOLD:
+                lines.append(t("Repeated failures — check posting permissions."))
+        return lines
+
     async def next_sends(self, campaign: Campaign, start: int = 0) -> View:
         key = record_key(campaign.name)
         back = [[button("Send history", f"history:{key}"), button("Campaign", f"view:{key}")]]
@@ -703,16 +720,23 @@ class ControlBot:
             campaign = find_campaign(load_campaigns(self.path), campaign.name)
             state = self.scheduler.state
             now = self.scheduler.clock()
-            if state.restricted or state.flood_until > now:
+            if not state.restricted and state.flood_until > now:
                 return View(self.account_status().text, back)
             lines = [f"{t('Delivery & schedule')}: {campaign.name}"]
-            start = min(max(start, 0), (len(campaign.groups) - 1) // PAGE_SIZE * PAGE_SIZE)
             delivery = state.deliveries.get(campaign.delivery_key, {})
+            targets = list(delivery) if state.restricted else campaign.groups
+            start = min(max(start, 0), max(0, (len(targets) - 1) // PAGE_SIZE * PAGE_SIZE))
+            if state.restricted:
+                lines.append(t("Sending paused: Telegram restricted the personal account."))
+                lines.append(t("Saved group deliveries:") if delivery else t("No recorded sends or errors yet."))
             reason = campaign.message_length_error()
             if reason:
                 lines.append(t(reason))
             seen = set()
-            for target in campaign.groups[start:start + PAGE_SIZE]:
+            for target in targets[start:start + PAGE_SIZE]:
+                if state.restricted:
+                    lines.extend(self.delivery_lines(f"{t('Group ID')} {target}", delivery[target], t("Not scheduled"), now))
+                    continue
                 group = await self.account_lookup(self.scheduler.directory.resolve, target)
                 if not group:
                     lines.append(f"{target[:75]}: {t('not found among joined groups')}")
@@ -727,22 +751,10 @@ class ControlBot:
                         next_send = t("Not scheduled")
                     else:
                         next_send = t("due now") if due <= now else t(utc(due))
-                    lines.extend([
-                        f"\n• {group.title[:64]} ({group_id})",
-                        f"{t('Last sent')}: {self.when(result['last_sent'] if result else None, now)}",
-                        f"{t('Next send')}: {next_send} | {t('Sent')}: {result['sent'] if result else 0}"
-                        f" | {t('Failed')}: {result['failed'] if result else 0}",
-                    ])
-                    if result:
-                        outcome = t("Sent" if result["ok"] else "Failed")
-                        lines.append(f"{t('Latest result')}: {outcome} ({t(utc(result['last_at']))})")
-                        if result["last_error"]:
-                            lines.append(f"{t('Last error')}: {result['last_error']}")
-                        if result["streak"] >= FAILURE_WARNING_THRESHOLD:
-                            lines.append(t("Repeated failures — check posting permissions."))
+                    lines.extend(self.delivery_lines(f"{group.title[:64]} ({group_id})", result, next_send, now))
         nav = []
         if start:
             nav.append(button("Previous", f"next:{key}:{start - PAGE_SIZE}"))
-        if start + PAGE_SIZE < len(campaign.groups):
+        if start + PAGE_SIZE < len(targets):
             nav.append(button("Next", f"next:{key}:{start + PAGE_SIZE}"))
         return View("\n".join(lines), ([nav] if nav else []) + back)
