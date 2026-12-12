@@ -525,6 +525,7 @@ class ControlBot:
                 return self.group_options(campaign)
             self.flows.pop(owner)
             return await self.send_now(campaign.name, targets=selected, expected=campaign)
+        flow.nonce = token_hex(8)
         return self.recipient_picker(flow, campaign, flow.group_page)
 
     async def create(self, owner: int, flow: Flow, groups: list[str]) -> View:

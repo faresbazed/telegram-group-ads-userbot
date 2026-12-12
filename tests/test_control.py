@@ -263,6 +263,28 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         await self.text("-21")
         self.assertEqual(load_campaigns(self.path)["weekend"].recipients, ["-20"])
 
+    async def test_old_recipient_checklist_cannot_send_or_save_a_changed_selection(self):
+        await self.create()
+        self.bot.update("weekend", groups=["-20", "-21"], enabled=True)
+        key = record_key("weekend")
+        for action, confirm in (("send_selected", "Send to selected groups"), ("schedule_groups", "Save selection")):
+            with self.subTest(action=action):
+                picker = await self.click(f"{action}:{key}")
+                picker = await self.click(menu_button(picker, "Clear selection"))
+                first = await self.click(menu_button(picker, "Approved ads (-20)"))
+                latest = await self.click(menu_button(first, "Another group (-21)"))
+                self.assertIn("Selected: 1 / 2", first.args[0])
+                self.assertIn("Selected: 2 / 2", latest.args[0])
+                self.assertIn("expired", (await self.click(menu_button(first, confirm))).args[0])
+                self.assertIsNone(load_campaigns(self.path)["weekend"].selected_groups)
+                self.send.assert_not_awaited()
+                await self.click(menu_button(latest, confirm))
+                if action == "send_selected":
+                    self.assertEqual([call.args[0] for call in self.send.await_args_list], ["peer", "another_peer"])
+                    self.send.reset_mock()
+                else:
+                    self.assertEqual(load_campaigns(self.path)["weekend"].selected_groups, ["-20", "-21"])
+
     async def test_delivery_shows_confirmed_send_separately_from_failures(self):
         await self.create()
         await self.text("/enable weekend")
