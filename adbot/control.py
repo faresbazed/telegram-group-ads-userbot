@@ -35,6 +35,14 @@ ACTIONS = {
 }
 CAMPAIGN_MENUS = {"groups_menu": "group_options", "send_menu": "send_selected", "history_menu": "history"}
 RECIPIENT_FLOWS = {"schedule_groups", "send_selected", "send_group"}
+REPLY_MENU = (
+    (("📋", "Campaigns", "list:0", "primary"),),
+    (("➕", "New campaign", "new", "success"),),
+    (("👥", "Campaign groups", "groups_menu:0", "primary"), ("🚀", "Send now", "send_menu:0", "primary")),
+    (("🕒", "Account status", "status", "primary"), ("📊", "Statistics", "stats", "primary")),
+    (("⏸", "Pause all sending", "pause", "danger"), ("▶", "Resume all sending", "resume", "success")),
+    (("⚙", "Settings", "settings", "primary"), ("❓", "Help", "help", "primary")),
+)
 
 
 def button(label: str, data: str):
@@ -74,6 +82,7 @@ class View:
     text: str
     buttons: list = field(default_factory=list)
     entities: list | None = None
+    reply_menu: bool = False
 
 
 @dataclass
@@ -103,6 +112,8 @@ class ControlBot:
         self.flows: dict[int, Flow] = {}
         self.resume_nonce: str | None = None
         self.owner_locks = {owner: asyncio.Lock() for owner in owners}
+        self.reply_actions = {self.reply_label(icon, label): action
+                              for row in REPLY_MENU for icon, label, action, _ in row}
 
     def register(self, bot) -> None:
         bot.add_event_handler(self.on_message, events.NewMessage(incoming=True))
@@ -143,7 +154,7 @@ class ControlBot:
         except (errors.RPCError, OSError) as exc:
             view = View(f"Could not complete that action ({type(exc).__name__}). Try again or check the runner logs.")
         has_menu = any(getattr(item, "type", item).data == b"menu" for row in view.buttons for item in row)
-        if view.text != "Telegram Group Ads" and not has_menu:
+        if not view.reply_menu and not has_menu:
             if view.buttons:
                 view.buttons[-1].append(button("Menu", "menu"))
             else:
@@ -152,12 +163,13 @@ class ControlBot:
             for item in row:
                 item.text = self.t(item.text)
         text = self.t(view.text)
+        buttons = self.reply_keyboard() if view.reply_menu else view.buttons or None
         entities = deserialize_entities(view.entities)
         if not entities:
-            await event.respond(text, buttons=view.buttons or None, parse_mode=None, link_preview=False)
+            await event.respond(text, buttons=buttons, parse_mode=None, link_preview=False)
             return
         try:
-            await event.respond(text, buttons=view.buttons or None, formatting_entities=entities,
+            await event.respond(text, buttons=buttons, formatting_entities=entities,
                                 parse_mode=None, link_preview=False)
         except errors.RPCError:
             # The control bot cannot send another account's custom emoji. Keep bold, spoiler and links;
@@ -166,21 +178,64 @@ class ControlBot:
             try:
                 if not kept:
                     raise errors.RPCError(None, "no entities", 400)
-                await event.respond(text, buttons=view.buttons or None, formatting_entities=kept,
+                await event.respond(text, buttons=buttons, formatting_entities=kept,
                                     parse_mode=None, link_preview=False)
             except errors.RPCError:
-                await event.respond(text, buttons=view.buttons or None, parse_mode=None, link_preview=False)
+                await event.respond(text, buttons=buttons, parse_mode=None, link_preview=False)
 
     def t(self, text: str) -> str:
         return translate(text, self.lang)
 
+    def reply_label(self, icon: str, label: str) -> str:
+        return f"{icon} {self.t(label)}"
+
+    def reply_keyboard(self) -> types.ReplyKeyboardMarkup:
+        rows = [
+            types.KeyboardButtonRow([
+                Button.text(self.reply_label(icon, label), style=style).button
+                for icon, label, _, style in row
+            ]) for row in REPLY_MENU
+        ]
+        return types.ReplyKeyboardMarkup(rows, resize=True, persistent=True)
+
     def menu(self) -> View:
-        return View("Telegram Group Ads", [
-            [button("Campaigns", "list:0"), button("New campaign", "new")],
-            [button("Account status", "status"), button("Help", "help")],
-            [button("Campaign groups", "groups_menu:0"), button("Send now", "send_menu:0")],
-            [button("Send history", "history_menu:0")],
-            [self.pause_button()],
+        t = self.t
+        campaigns = list(load_campaigns(self.path).values())
+        active = [campaign for campaign in campaigns if campaign.enabled and not campaign.message_length_error()]
+        state = self.scheduler.state
+        now = self.scheduler.clock()
+        last = max((row["last_sent"] for row in self.delivery_records(campaigns)
+                    if row["last_sent"] is not None), default=None)
+        status = "Sending is on."
+        if state.restricted:
+            status = "Sending paused: Telegram restricted the personal account."
+        elif state.paused:
+            status = "Sending paused. Nothing will be sent until you resume it."
+        elif state.flood_until > now:
+            status = f"Telegram flood wait: sending paused until {utc(state.flood_until)}."
+        text = (f"{t('Telegram Group Ads')}\n\n{t(status)}\n"
+                f"{t('Active campaigns')}: {len(active)} / {len(campaigns)}\n"
+                f"{t('Scheduled group entries')}: {sum(len(item.recipients) for item in active)}\n"
+                f"{t('Last sent')}: {self.when(last, now)}")
+        return View(text, reply_menu=True)
+
+    def delivery_records(self, campaigns: list[Campaign]):
+        for campaign in campaigns:
+            yield from self.scheduler.state.deliveries.get(campaign.delivery_key, {}).values()
+
+    def statistics(self) -> View:
+        t = self.t
+        records = list(self.delivery_records(list(load_campaigns(self.path).values())))
+        return View(f"{t('Statistics')}\n{t('All-time totals for current campaigns')}\n"
+                    f"{t('Sent')}: {sum(row['sent'] for row in records)}\n"
+                    f"{t('Failed')}: {sum(row['failed'] for row in records)}", [
+                        [button("Send history", "history_menu:0"), button("Account status", "status")],
+                    ])
+
+    def settings(self) -> View:
+        return View("Settings", [
+            [self.pause_button(), button("Account status", "status")],
+            [button("Help", "help")],
         ])
 
     def pause_button(self):
@@ -238,6 +293,7 @@ class ControlBot:
             [button("Disable", f"disable:{key}") if campaign.enabled else button("Enable", f"enable:{key}"),
              button("Delivery & schedule", f"next:{key}")],
             [button("Preview", f"preview:{key}"), button("Send now", f"send_selected:{key}")],
+            [button("Duplicate campaign", f"duplicate:{key}")],
             [button("Send history", f"history:{key}"), button("Delete", f"delete:{key}")],
             [button("Back to campaigns", "list:0")],
         ]
@@ -267,6 +323,9 @@ class ControlBot:
         ])
 
     async def message(self, owner: int, text: str, entities=None) -> View:
+        if action := self.reply_actions.get(text):
+            self.flows.pop(owner, None)
+            return await self.callback(owner, action)
         head, _, tail = text.strip().partition(" ")
         command = head.split("@", 1)[0].lower()
         if command in ("/start", "/cancel"):
@@ -311,6 +370,8 @@ class ControlBot:
                 raise ValueError(f"Campaign already exists: {name}")
             flow.name, flow.step = name, "new_text"
             return View("Enter the ad text to post.")
+        if flow.step == "duplicate":
+            return self.duplicate(owner, flow, text.strip())
         if flow.step == "new_text":
             flow.text, flow.entities, flow.step = message_text(text), serialize_entities(entities), "new_interval"
             return View("Enter an interval, for example 30m, 2h, or 1d.")
@@ -344,6 +405,10 @@ class ControlBot:
             return self.start(owner)
         if action == "status":
             return self.account_status()
+        if action == "settings":
+            return self.settings()
+        if action == "stats":
+            return self.statistics()
         if action == "pause":
             return self.pause()
         if action == "resume":
@@ -386,6 +451,10 @@ class ControlBot:
             return self.send_history(campaign)
         if action == "preview":
             return self.preview(campaign)
+        if action == "duplicate":
+            self.flows[owner] = Flow(action, campaign.name, confirmation=campaign)
+            return View("Enter a name for the copy. It will start disabled.",
+                        [[button("Back", f"view:{record_key(campaign.name)}")]])
         if action in RECIPIENT_FLOWS:
             if action != "schedule_groups":
                 self.check_sendable(campaign)
@@ -584,6 +653,21 @@ class ControlBot:
             campaign = replace(find_campaign(campaigns, name), **changes)
             campaigns[name] = campaign
         return campaign
+
+    def duplicate(self, owner: int, flow: Flow, name: str) -> View:
+        validate_campaign_name(name)
+        with edit_campaigns(self.path, timeout=0) as campaigns:
+            source = find_campaign(campaigns, flow.name)
+            if source != flow.confirmation:
+                raise ValueError("Campaign changed. Open it again before duplicating.")
+            if name in campaigns:
+                raise ValueError(f"Campaign already exists: {name}")
+            copy = Campaign.new(name, source.message, source.groups, source.interval,
+                                enabled=False, entities=source.entities)
+            copy = replace(copy, selected_groups=source.selected_groups)
+            campaigns[name] = copy
+        self.flows.pop(owner, None)
+        return self.details(copy)
 
     def confirm(self, owner: int) -> View:
         flow = self.flows.get(owner)
