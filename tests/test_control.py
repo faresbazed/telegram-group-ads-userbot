@@ -100,8 +100,9 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_guided_creation_uses_joined_picker_and_is_private_per_owner(self):
         menu = await self.text("/start")
-        self.assertEqual(button_data(menu.kwargs["buttons"][0][1]), b"new")
-        await self.click("new")
+        new = menu.kwargs["buttons"].rows[1].buttons[0]
+        self.assertEqual(new.text, "➕ New campaign")
+        await self.text(new.text)
         await self.text("weekend")
         self.assertIn("4096-character limit", (await self.text("x" * 4097)).args[0])
         await self.text("Sale today")
@@ -117,6 +118,68 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((campaign.message, campaign.interval, campaign.groups, campaign.enabled),
                          ("Sale today", "2h", ["-20"], False))
         self.assertNotIn(100, self.bot.flows)
+        self.send.assert_not_awaited()
+
+    async def test_persistent_keyboard_colors_and_routes(self):
+        await self.create()
+        markup = (await self.text("/start")).kwargs["buttons"]
+        self.assertIsInstance(markup, types.ReplyKeyboardMarkup)
+        self.assertTrue(markup.resize)
+        self.assertTrue(markup.persistent)
+        self.assertEqual([len(row.buttons) for row in markup.rows], [1, 1, 2, 2, 2, 2])
+        self.assertTrue(markup.rows[0].buttons[0].style.bg_primary)
+        self.assertTrue(markup.rows[1].buttons[0].style.bg_success)
+        pause, resume = markup.rows[4].buttons
+        self.assertTrue(pause.style.bg_danger)
+        self.assertTrue(resume.style.bg_success)
+        buttons = {item.text.split(" ", 1)[1]: item.text for row in markup.rows for item in row.buttons}
+        for label, expected in (("Campaigns", "Campaigns"), ("Campaign groups", "Choose a campaign"),
+                                ("Send now", "Choose a campaign"), ("Account status", "Last sent"),
+                                ("Statistics", "All-time totals"), ("Settings", "Settings"),
+                                ("Help", "Commands are optional")):
+            with self.subTest(label=label):
+                response = await self.text(buttons[label])
+                self.assertIn(expected, response.args[0])
+                self.assertIsInstance(response.kwargs["buttons"], list)
+        await self.text(pause.text)
+        self.assertTrue(self.state.paused)
+        confirm = await self.text(resume.text)
+        self.assertTrue(self.state.paused)
+        await self.click(menu_button(confirm, "Yes, resume sending"))
+        self.assertFalse(self.state.paused)
+        self.send.assert_not_awaited()
+
+    async def test_dashboard_and_statistics_use_saved_results(self):
+        campaign = await self.create()
+        self.bot.update("weekend", groups=["-20", "-21"], selected_groups=["-21"], enabled=True)
+        self.state.record_result(campaign.delivery_key, "-21", 990)
+        self.state.record_result(campaign.delivery_key, "-21", 995, OSError())
+        self.state.record_result("deleted", "-20", 999)
+        self.scheduler.directory.resolve.reset_mock()
+        dashboard = (await self.text("/start")).args[0]
+        self.assertIn("Active campaigns: 1 / 1", dashboard)
+        self.assertIn("Scheduled group entries: 1", dashboard)
+        self.assertIn("Last sent: just now", dashboard)
+        stats = (await self.text("📊 Statistics")).args[0]
+        self.assertIn("Sent: 1\nFailed: 1", stats)
+        self.scheduler.directory.resolve.assert_not_awaited()
+        self.send.assert_not_awaited()
+
+    async def test_duplicate_preserves_settings_but_starts_disabled_with_fresh_history(self):
+        await self.create()
+        source = self.bot.update("weekend", groups=["-20", "-21"], selected_groups=["-21"], enabled=True,
+                                 entities=[types.MessageEntityBold(offset=0, length=4).to_dict()])
+        self.state.record_result(source.delivery_key, "-21", 990)
+        view = await self.click(f"view:{record_key(source.name)}")
+        await self.click(menu_button(view, "Duplicate campaign"))
+        self.assertIn("already exists", (await self.text("weekend")).args[0])
+        await self.text("weekend_copy")
+        saved = load_campaigns(self.path)
+        copy = saved["weekend_copy"]
+        self.assertEqual(saved["weekend"], source)
+        self.assertEqual(copy, replace(source, name=copy.name, enabled=False, delivery_id=copy.delivery_id))
+        self.assertNotEqual(copy.delivery_id, source.delivery_id)
+        self.assertNotIn(copy.delivery_key, self.state.history)
         self.send.assert_not_awaited()
 
     async def test_edit_groups_text_interval_and_confirm_delete(self):
@@ -203,7 +266,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.scheduler.directory.joined.return_value[-22] = third
 
         menu = await self.text("hello")
-        campaigns = await self.click(menu_button(menu, "Campaign groups"))
+        campaigns = await self.text(next(label for label in labels(menu) if label.endswith(" Campaign groups")))
         options = await self.click(menu_button(campaigns, "Disabled: weekend"))
         picker = await self.click(menu_button(options, "Choose scheduled groups"))
         self.assertIn("Selected: 3 / 3", picker.args[0])
@@ -237,7 +300,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.scheduler.directory.joined.return_value = groups
         self.bot.update("weekend", groups=[str(i) for i in groups], selected_groups=["-21"], enabled=True)
         menu = await self.text("menu")
-        campaigns = await self.click(menu_button(menu, "Send now"))
+        campaigns = await self.text(next(label for label in labels(menu) if label.endswith(" Send now")))
         picker = await self.click(menu_button(campaigns, "Enabled: weekend"))
         self.assertIn("Selected: 0 / 9", picker.args[0])
         picker = await self.click(menu_button(picker, "Approved ads (-20)"))
@@ -609,7 +672,10 @@ ARABIC = __import__("re").compile("[\u0600-\u06ff]")
 
 
 def labels(response):
-    return [item.text for row in response.kwargs.get("buttons") or [] for item in row]
+    buttons = response.kwargs.get("buttons")
+    if isinstance(buttons, types.ReplyKeyboardMarkup):
+        return [item.text for row in buttons.rows for item in row.buttons]
+    return [item.text for row in buttons or [] for item in row]
 
 def menu_button(response, label):
     return next(button_data(item).decode() for row in response.kwargs["buttons"] for item in row if item.text == label)
